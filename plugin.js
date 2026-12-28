@@ -7,8 +7,7 @@
     var KEY = 'lampa_netflix_home_items';
     var TRACKS_KEY = 'lampa_netflix_home_tracks';
     var LIMIT = 30;
-    var trackVideo = null;
-    var trackHandlers = [];
+    var restoringTracks = false;
 
     function readTracks() {
         var value = Lampa.Storage.get(TRACKS_KEY, '{}');
@@ -20,103 +19,130 @@
 
     function trackInfo(track) {
         return {
-            language: String(track.language || track.lang || '').toLowerCase(),
-            label: String(track.label || track.name || '').toLowerCase()
+            language: String(track.language || track.lang || '').toLowerCase().trim(),
+            label: String(track.label || track.name || track.title || '').toLowerCase().replace(/\s+/g, ' ').trim()
         };
     }
 
-    function matchesTrack(track, saved) {
+    function trackScore(track, saved) {
         var info = trackInfo(track);
-        return (saved.language && info.language === saved.language) ||
-            (saved.label && info.label === saved.label);
+        var score = 0;
+        if (saved.label && info.label === saved.label) score += 10;
+        if (saved.language && info.language === saved.language) score += 5;
+        return score;
     }
 
-    function saveTrackChoice(kind, tracks, isSelected) {
-        if (!tracks || !tracks.length) return;
-        var selected = -1;
-        for (var i = 0; i < tracks.length; i++) {
-            if (isSelected(tracks[i])) { selected = i; break; }
-        }
-
+    function saveTrackChoice(kind, track, index) {
         var saved = readTracks();
-        if (selected < 0 && kind === 'subs') {
+        if (kind === 'subs' && Number(track.index) === -1) {
             saved.subs = { off: true };
-        } else if (selected >= 0) {
-            var info = trackInfo(tracks[selected]);
+        } else if (track) {
+            var info = trackInfo(track);
             saved[kind] = {
                 language: info.language,
                 label: info.label,
-                index: selected,
+                index: index,
                 off: false
             };
         }
         Lampa.Storage.set(TRACKS_KEY, JSON.stringify(saved));
     }
 
-    function restoreTrackChoice(kind, tracks, enable, isSelected) {
+    function watchTrack(kind, track, index) {
+        if (!track) return;
+        try {
+            if (track.__lnhTrackWatch) return;
+            track.__lnhTrackWatch = true;
+        } catch (e) {}
+
+        // Lampa selects its own track objects by setting `selected`; this also
+        // works for HLS/DASH and TorrServer tracks that aren't browser TrackLists.
+        try {
+            var descriptor = Object.getOwnPropertyDescriptor(track, 'selected');
+            var current = track.selected;
+            if (!descriptor || descriptor.configurable) {
+                Object.defineProperty(track, 'selected', {
+                    configurable: true,
+                    enumerable: descriptor ? descriptor.enumerable : true,
+                    get: function () {
+                        return descriptor && descriptor.get ? descriptor.get.call(track) : current;
+                    },
+                    set: function (value) {
+                        if (descriptor && descriptor.set) descriptor.set.call(track, value);
+                        else current = value;
+                        if (!restoringTracks) {
+                            if (value) saveTrackChoice(kind, track, index);
+                            else if (kind === 'subs') {
+                                window.setTimeout(function () {
+                                    var selected = false;
+                                    var list = track.__lnhList || [];
+                                    for (var i = 0; i < list.length; i++) {
+                                        if (list[i].selected) { selected = true; break; }
+                                    }
+                                    if (!selected) saveTrackChoice('subs', { index: -1 }, -1);
+                                }, 0);
+                            }
+                        }
+                    }
+                });
+            }
+        } catch (e) {}
+
+        try {
+            if (typeof track.onSelect === 'function') {
+                var original = track.onSelect;
+                track.onSelect = function (selected) {
+                    var result = original.apply(this, arguments);
+                    if (!restoringTracks) saveTrackChoice(kind, selected || track, index);
+                    return result;
+                };
+            }
+        } catch (e) {}
+    }
+
+    function restoreTrackChoice(kind, tracks) {
         var saved = readTracks()[kind];
         if (!saved || !tracks || !tracks.length) return;
-
-        if (kind === 'subs' && saved.off) {
-            for (var i = 0; i < tracks.length; i++) enable(tracks[i], false);
-            return;
+        for (var w = 0; w < tracks.length; w++) {
+            try { tracks[w].__lnhList = tracks; } catch (e) {}
         }
 
         var match = -1;
-        for (var j = 0; j < tracks.length; j++) {
-            if (matchesTrack(tracks[j], saved)) { match = j; break; }
+        var bestScore = 0;
+        if (!saved.off) {
+            for (var i = 0; i < tracks.length; i++) {
+                var score = trackScore(tracks[i], saved);
+                if (score > bestScore) {
+                    bestScore = score;
+                    match = i;
+                }
+            }
+            if (match < 0 && typeof saved.index === 'number' && tracks[saved.index]) match = saved.index;
         }
-        if (match < 0 && saved.index < tracks.length) match = saved.index;
-        if (match < 0) return;
 
-        for (var k = 0; k < tracks.length; k++) enable(tracks[k], k === match);
-        // Keep the stored preference aligned with the actual available track.
-        saveTrackChoice(kind, tracks, isSelected);
+        restoringTracks = true;
+        try {
+            for (var j = 0; j < tracks.length; j++) {
+                var active = j === match;
+                if (kind === 'audio') {
+                    if (typeof tracks[j].enabled !== 'undefined') tracks[j].enabled = active;
+                } else if (typeof tracks[j].mode !== 'undefined') {
+                    tracks[j].mode = active ? 'showing' : 'disabled';
+                }
+                tracks[j].selected = active;
+            }
+        } catch (e) {} finally {
+            restoringTracks = false;
+        }
+        if (kind === 'subs' && Lampa.PlayerVideo && Lampa.PlayerVideo.subsview) {
+            Lampa.PlayerVideo.subsview(!saved.off && match >= 0);
+        }
     }
 
-    function applyTrackPreferences() {
-        var video = Lampa.PlayerVideo && Lampa.PlayerVideo.video && Lampa.PlayerVideo.video();
-        if (!video || video === trackVideo) return;
-        trackVideo = video;
-
-        function audioTracks() {
-            return video.audioTracks;
-        }
-        function subtitleTracks() {
-            return video.textTracks;
-        }
-        function restore() {
-            var audio = audioTracks();
-            var subs = subtitleTracks();
-            if (audio && audio.length) {
-                restoreTrackChoice('audio', audio, function (track, on) { track.enabled = on; }, function (track) { return !!track.enabled; });
-            }
-            if (subs && subs.length) {
-                restoreTrackChoice('subs', subs, function (track, on) { track.mode = on ? 'showing' : 'disabled'; }, function (track) { return track.mode === 'showing'; });
-            }
-        }
-        function remember() {
-            var audio = audioTracks();
-            var subs = subtitleTracks();
-            if (audio && audio.length) {
-                saveTrackChoice('audio', audio, function (track) { return !!track.enabled; });
-            }
-            if (subs && subs.length) {
-                saveTrackChoice('subs', subs, function (track) { return track.mode === 'showing'; });
-            }
-        }
-
-        restore();
-        ['loadedmetadata', 'canplay'].forEach(function (name) { video.addEventListener(name, restore); });
-        ['change'].forEach(function (name) {
-            if (video.audioTracks && video.audioTracks.addEventListener) video.audioTracks.addEventListener(name, remember);
-            if (video.textTracks && video.textTracks.addEventListener) video.textTracks.addEventListener(name, remember);
-        });
-        trackHandlers.push(function () {
-            ['loadedmetadata', 'canplay'].forEach(function (name) { video.removeEventListener(name, restore); });
-            if (video.audioTracks && video.audioTracks.removeEventListener) video.audioTracks.removeEventListener('change', remember);
-            if (video.textTracks && video.textTracks.removeEventListener) video.textTracks.removeEventListener('change', remember);
-        });
+    function handleTracks(kind, tracks) {
+        if (!tracks || !tracks.length) return;
+        for (var i = 0; i < tracks.length; i++) watchTrack(kind, tracks[i], i);
+        restoreTrackChoice(kind, tracks);
     }
 
     function readItems() {
@@ -231,11 +257,11 @@
             if (time && duration) saveItem(data.card, time, duration, data.episode_name || data.episode || '');
         });
         if (Lampa.PlayerVideo && Lampa.PlayerVideo.listener) {
-            Lampa.PlayerVideo.listener.follow('canplay', applyTrackPreferences);
-            Lampa.Player.listener.follow('destroy', function () {
-                trackHandlers.forEach(function (remove) { remove(); });
-                trackHandlers = [];
-                trackVideo = null;
+            Lampa.PlayerVideo.listener.follow('tracks', function (event) {
+                handleTracks('audio', event && event.tracks);
+            });
+            Lampa.PlayerVideo.listener.follow('subs', function (event) {
+                handleTracks('subs', event && event.subs);
             });
         }
     }
