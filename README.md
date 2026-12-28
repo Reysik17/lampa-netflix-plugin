@@ -8,13 +8,13 @@
 1. В настройках репозитория включите **Settings → Pages → Deploy from a branch** и выберите ветку `main`, папку `/ (root)`.
 2. После публикации добавьте в Lampa **Настройки → Расширения → Добавить плагин** адрес:
 
-   `https://ВАШ-ЛОГИН.github.io/ВАШ-РЕПОЗИТОРИЙ/plugin.js`
+   `https://reysik17.github.io/lampa-netflix-plugin/plugin.js`
 
 3. Перезапустите Lampa. В меню появится **Мой Netflix**.
 
 ## Публикация
 
-Создайте отдельный публичный GitHub-репозиторий и загрузите в его корень `plugin.js` и этот README. Настройте GitHub Pages по шагу 1. GitHub Pages выдаст адрес вида `https://ВАШ-ЛОГИН.github.io/ВАШ-РЕПОЗИТОРИЙ/`.
+Файлы `plugin.js` и этот README размещены в публичном репозитории. GitHub Pages публикует сайт по адресу `https://reysik17.github.io/lampa-netflix-plugin/`.
 
 ## Важно
 
